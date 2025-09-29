@@ -2,6 +2,7 @@ import json, time, pathlib, datetime, os
 import paramiko
 
 # Add-on: also generate a config file which gets transferred with the video file - in future you will want to change the video properties
+# No need for additional file, it's best if we update a line in a CSV with params and link that to the datetime
 
 def build_libcamera_cmd(video, out_path, duration_s):
 	v = video
@@ -31,17 +32,17 @@ def build_libcamera_cmd(video, out_path, duration_s):
 	return " ".join(cmd)
 
 def resolve_remote_path(host, user, password, path_with_tilde):
-    """Expand ~ on the remote to an absolute path (e.g., /home/pi)."""
-    import paramiko
-    if "~" not in path_with_tilde:
-        return path_with_tilde
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    ssh.connect(host, username=user, password=password, look_for_keys=False)
-    _, stdout, _ = ssh.exec_command("printf %s \"$HOME\"")
-    remote_home = stdout.read().decode().strip()
-    ssh.close()
-    return path_with_tilde.replace("~", remote_home, 1)
+	"""Expand ~ on the remote to an absolute path (e.g., /home/pi)."""
+	import paramiko
+	if "~" not in path_with_tilde:
+		return path_with_tilde
+	ssh = paramiko.SSHClient()
+	ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+	ssh.connect(host, username=user, password=password, look_for_keys=False)
+	_, stdout, _ = ssh.exec_command("printf %s \"$HOME\"")
+	remote_home = stdout.read().decode().strip()
+	ssh.close()
+	return path_with_tilde.replace("~", remote_home, 1)
 
 def run_on_pi(host, user, password, command, expect_duration_s):
 	ssh = paramiko.SSHClient()
@@ -85,9 +86,32 @@ def sftp_download(host, user, password, remote_path, local_dir):
 	transport.close()
 	return local_path
 
+def append_to_jsonl(path, record:dict):
+	pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
+	with open(path, "a", encoding="utf-8") as f:
+		f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
 def main():
 	with open("cam_config.json", "r") as f:
 		cfg = json.load(f)
+
+	# Take this out of the for loop so that all files with the same run start with the same nominal timestamp
+	t_now = datetime.datetime.now()
+	ts = t_now.strftime("%Y%m%d_%H%M%S")
+	
+	record = {
+		"datetime_first_camera_iso": t_now.isoformat(timespec="seconds"),
+		"width": cfg["video"]["width"],
+		"height": cfg["video"]["height"],
+		"framerate": cfg["video"]["framerate"],
+		"bitrate": cfg["video"]["bitrate"],
+		"shutter_us": cfg["video"]["shutter_us"],
+		"gain": cfg["video"]["gain"],
+		"awb": "auto" if cfg["video"].get("awb_enable", False) else f"manual({','.join(map(str, cfg['video'].get('awb_gains', [])))})",
+		"denoise": cfg["video"]["denoise"]
+	}
+
+	append_to_jsonl("camera_run_logs.jsonl", record)
 
 	for cam in cfg["cameras"]:
 		host = cam["host"]
@@ -97,7 +121,6 @@ def main():
 		duration_s = cam.get("duration_s", 10)
 
 		#Make a filename that embeds camera + timestamp
-		ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 		name = cam.get("name", host).replace(" ", "_")
 		ext = cfg["video"].get("container", "mp4").lower()
 		if ext not in ("mp4", "h264"):
