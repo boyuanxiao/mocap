@@ -1,10 +1,10 @@
-import json, time, pathlib, datetime, os
+import threading, json, time, pathlib, datetime, os
 import paramiko
 
 # Add-on: also generate a config file which gets transferred with the video file - in future you will want to change the video properties
 # No need for additional file, it's best if we update a line in a CSV with params and link that to the datetime
 
-def build_libcamera_cmd(video, out_path, duration_s):
+def build_rpicam_cmd(video, out_path, duration_s):
 	v = video
 	#Base cmmand
 	cmd = [
@@ -43,6 +43,15 @@ def resolve_remote_path(host, user, password, path_with_tilde):
 	remote_home = stdout.read().decode().strip()
 	ssh.close()
 	return path_with_tilde.replace("~", remote_home, 1)
+
+# Parrallel start helper (scheduled absolute start)
+def run_camera_scheduled(host, user, password, record_cmd, start_ns, expect_duration_s):
+	# Wait until target time (nanoseconds since epch) then run, flush to disk
+	# This function wraps around run_on_pi
+	wait_cmd = f"START_NS={start_ns}; while [ $(date +%s%N) -lt $START_NS ]; do sleep 0.005; done"
+	full_cmd = f"set -e; {wait_cmd} && echo START CAPTURE && {record_cmd} && sync"
+	# TODO: look at whether 5 needs to be changed to a param
+	run_on_pi(host, user, password, full_cmd, expect_duration_s + 5)
 
 def run_on_pi(host, user, password, command, expect_duration_s):
 	ssh = paramiko.SSHClient()
@@ -91,6 +100,19 @@ def append_to_jsonl(path, record:dict):
 	with open(path, "a", encoding="utf-8") as f:
 		f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+def sftp_exists(host, user, password, remote_path):
+    transport = paramiko.Transport((host, 22))
+    transport.connect(username=user, password=password)
+    sftp = paramiko.SFTPClient.from_transport(transport)
+    try:
+        sftp.stat(remote_path)
+        ok = True
+    except FileNotFoundError:
+        ok = False
+    sftp.close()
+    transport.close()
+    return ok
+
 def main():
 	with open("cam_config.json", "r") as f:
 		cfg = json.load(f)
@@ -111,6 +133,13 @@ def main():
 		"denoise": cfg["video"]["denoise"]
 	}
 
+	# Schedule a common start a few seconds into the future
+	lead_seconds = 7.0
+	start_ns = int((time.time() + lead_seconds) * 1e9)
+
+	threads = []
+	dl_jobs = []
+
 	append_to_jsonl("camera_run_logs.jsonl", record)
 
 	for cam in cfg["cameras"]:
@@ -119,29 +148,39 @@ def main():
 		password = cam["password"]
 		save_dir_pi = cam.get("save_dir_pi", "home/pi/Videos")
 		duration_s = cam.get("duration_s", 10)
+		save_dir_pi_abs = resolve_remote_path(host, user, password, save_dir_pi)
 
 		#Make a filename that embeds camera + timestamp
 		name = cam.get("name", host).replace(" ", "_")
-		ext = cfg["video"].get("container", "mp4").lower()
+		ext = cfg["video"].get("container", "h264").lower()
 		if ext not in ("mp4", "h264"):
-			ext = "mp4"
+			ext = "h264"
 		filename = f"{name}_{ts}@{cfg['video']['framerate']}p.{ext}"
-		save_dir_pi = cam.get("save_dir_pi", "~/Videos")
-		save_dir_pi_abs = resolve_remote_path(host, user, password, save_dir_pi)
 		remote_path = f"{save_dir_pi_abs}/{filename}"
 
-		#Ensure that remote dir exists, then run rpicam-vid
-		# mkdir_cmd = f"mkdir -p {save_dir_pi}"
-		# # First run mkdir command
-		# run_on_pi(host, user, password, mkdir_cmd, duration_s)
+		record_cmd = build_rpicam_cmd(cfg["video"], remote_path, duration_s)
 
-		record_cmd = build_libcamera_cmd(cfg["video"], remote_path, duration_s)
-		# Kick off recording and wait for completion
-		run_on_pi(host, user, password, record_cmd, duration_s)
+		t = threading.Thread(
+			target=run_camera_scheduled,
+			args=(host, user, password, record_cmd, start_ns, duration_s),
+			daemon=True
+		)
+		t.start()
+		threads.append(t)
+		dl_jobs.append((host, user, password, remote_path, duration_s))
+
+		# wait for threads to finish
+		for t in threads:
+			t.join()
+
 		# Download to PC
 		local_dir = cfg.get("download_dir_pc", os.getcwd())
-		local_path = sftp_download(host, user, password, remote_path, local_dir)
-		print(f"Saved to: {local_path}")
+		for host, user, password, remote_path, _ in dl_jobs:
+			if not sftp_exists(host, user, password, remote_path):
+				print(f"[{host}] WARNING: expected file not found: {remote_path}")
+				continue
+			local_path = sftp_download(host, user, password, remote_path, local_dir)
+			print(f"[{host}] Downloaded -> {local_path}")
 
 if __name__ == '__main__':
 	main()
