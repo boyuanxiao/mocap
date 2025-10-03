@@ -170,17 +170,17 @@ def main():
 		dl_jobs.append((host, user, password, remote_path, duration_s))
 
 		# wait for threads to finish
-		for t in threads:
-			t.join()
+	for t in threads:
+		t.join()
 
-		# Download to PC
-		local_dir = cfg.get("download_dir_pc", os.getcwd())
-		for host, user, password, remote_path, _ in dl_jobs:
-			if not sftp_exists(host, user, password, remote_path):
-				print(f"[{host}] WARNING: expected file not found: {remote_path}")
-				continue
-			local_path = sftp_download(host, user, password, remote_path, local_dir)
-			print(f"[{host}] Downloaded -> {local_path}")
+	# Download to PC
+	local_dir = cfg.get("download_dir_pc", os.getcwd())
+	for host, user, password, remote_path, _ in dl_jobs:
+		if not sftp_exists(host, user, password, remote_path):
+			print(f"[{host}] WARNING: expected file not found: {remote_path}")
+			continue
+		local_path = sftp_download(host, user, password, remote_path, local_dir)
+		print(f"[{host}] Downloaded -> {local_path}")
 
 if __name__ == '__main__':
 	main()
