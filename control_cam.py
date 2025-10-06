@@ -4,6 +4,27 @@ import paramiko
 # Add-on: also generate a config file which gets transferred with the video file - in future you will want to change the video properties
 # No need for additional file, it's best if we update a line in a CSV with params and link that to the datetime
 
+# Note that outpath must include a changing number code, e.g. calib%03d.jpg 
+def build_cal_cmd(video, out_path, duration_s, cal_period_s):
+	v = video
+	cmd = [
+		"rpicam-still",
+		# TODO: run to check if we need this, command is run via SSH but you want to check the preview on VNC
+		# "--qt-preview",
+		f"--timelapse {cal_period_s*1000}",
+		f"--width {v['width']}",
+		f"--height {v['height']}",
+		f"--denoise {v.get('denoise', 'off')}",
+		f"--shutter {v['shutter_us']}",
+		f"--gain {v['gain']}",
+		f"-t {int(duration_s*1000)}"
+	]
+	if not v.get("awb_enable", False):
+		r,b = v["awb_gains"]
+		cmd += [f"--awbgains {r},{b}"]
+	cmd += [f"-o {out_path}"]
+	return " ".join(cmd)
+
 def build_rpicam_cmd(video, out_path, duration_s):
 	v = video
 	#Base cmmand
@@ -46,7 +67,7 @@ def resolve_remote_path(host, user, password, path_with_tilde):
 
 # Parrallel start helper (scheduled absolute start)
 def run_camera_scheduled(host, user, password, record_cmd, start_ns, expect_duration_s):
-	# Wait until target time (nanoseconds since epch) then run, flush to disk
+	# Wait until target time (nanoseconds since epoch) then run, flush to disk
 	# This function wraps around run_on_pi
 	wait_cmd = f"START_NS={start_ns}; while [ $(date +%s%N) -lt $START_NS ]; do sleep 0.005; done"
 	full_cmd = f"set -e; {wait_cmd} && echo START CAPTURE && {record_cmd} && sync"
@@ -120,18 +141,20 @@ def main():
 	# Take this out of the for loop so that all files with the same run start with the same nominal timestamp
 	t_now = datetime.datetime.now()
 	ts = t_now.strftime("%Y%m%d_%H%M%S")
-	
-	record = {
-		"datetime_first_camera_iso": t_now.isoformat(timespec="seconds"),
-		"width": cfg["video"]["width"],
-		"height": cfg["video"]["height"],
-		"framerate": cfg["video"]["framerate"],
-		"bitrate": cfg["video"]["bitrate"],
-		"shutter_us": cfg["video"]["shutter_us"],
-		"gain": cfg["video"]["gain"],
-		"awb": "auto" if cfg["video"].get("awb_enable", False) else f"manual({','.join(map(str, cfg['video'].get('awb_gains', [])))})",
-		"denoise": cfg["video"]["denoise"]
-	}
+
+	if not cal:	
+		record = {
+			"datetime_first_camera_iso": t_now.isoformat(timespec="seconds"),
+			"width": cfg["video"]["width"],
+			"height": cfg["video"]["height"],
+			"framerate": cfg["video"]["framerate"],
+			"bitrate": cfg["video"]["bitrate"],
+			"shutter_us": cfg["video"]["shutter_us"],
+			"gain": cfg["video"]["gain"],
+			"awb": "auto" if cfg["video"].get("awb_enable", False) else f"manual({','.join(map(str, cfg['video'].get('awb_gains', [])))})",
+			"denoise": cfg["video"]["denoise"]
+		}
+		append_to_jsonl("camera_run_logs.jsonl", record)
 
 	# Schedule a common start a few seconds into the future
 	lead_seconds = 7.0
@@ -140,47 +163,69 @@ def main():
 	threads = []
 	dl_jobs = []
 
-	append_to_jsonl("camera_run_logs.jsonl", record)
+	# Test 3/10/25: 1 frame delay between cam1 and cam2
+	if cal:
+		for cam in cfg["cameras"]:
+			host = cam["host"]
+			user = cam["user"]
+			password = cam["password"]
+			save_dir_pi = cam.get("save_dir_cal_ext", "home/pi/")
+			duration_s = cam.get("duration_s", 10)
+			save_dir_pi_abs = resolve_remote_path(host, uer, password, save_dir_pi)
+			ext = "jpg"
+			filename = f"cal%03d.{ext}"
+			remote_path = f"{save_dir_pi_abs}/{filename}"
 
-	for cam in cfg["cameras"]:
-		host = cam["host"]
-		user = cam["user"]
-		password = cam["password"]
-		save_dir_pi = cam.get("save_dir_pi", "home/pi/Videos")
-		duration_s = cam.get("duration_s", 10)
-		save_dir_pi_abs = resolve_remote_path(host, user, password, save_dir_pi)
+			record_cmd = build_cal_cmd(cfg["video"], remote_path, duration_s)
 
-		#Make a filename that embeds camera + timestamp
-		name = cam.get("name", host).replace(" ", "_")
-		ext = cfg["video"].get("container", "h264").lower()
-		if ext not in ("mp4", "h264"):
-			ext = "h264"
-		filename = f"{name}_{ts}@{cfg['video']['framerate']}p.{ext}"
-		remote_path = f"{save_dir_pi_abs}/{filename}"
+			t = threading.Thread(
+				target=run_camera_scheduled,
+				args=(host, user, password, record_cmd, start_ns, duration_s),
+				daemon=True
+			)
+			t.start()
+			threads.append(t)
+			dl_jobs.append((host, user, password, remote_path, duration_s))
+	else:
+		for cam in cfg["cameras"]:
+			host = cam["host"]
+			user = cam["user"]
+			password = cam["password"]
+			save_dir_pi = cam.get("save_dir_pi", "home/pi/Videos")
+			duration_s = cam.get("duration_s", 10)
+			save_dir_pi_abs = resolve_remote_path(host, user, password, save_dir_pi)
 
-		record_cmd = build_rpicam_cmd(cfg["video"], remote_path, duration_s)
+			#Make a filename that embeds camera + timestamp
+			name = cam.get("name", host).replace(" ", "_")
+			ext = cfg["video"].get("container", "h264").lower()
+			if ext not in ("mp4", "h264"):
+				ext = "h264"
+			filename = f"{name}_{ts}@{cfg['video']['framerate']}p.{ext}"
+			remote_path = f"{save_dir_pi_abs}/{filename}"
 
-		t = threading.Thread(
-			target=run_camera_scheduled,
-			args=(host, user, password, record_cmd, start_ns, duration_s),
-			daemon=True
-		)
-		t.start()
-		threads.append(t)
-		dl_jobs.append((host, user, password, remote_path, duration_s))
+			record_cmd = build_rpicam_cmd(cfg["video"], remote_path, duration_s)
 
-		# wait for threads to finish
-	for t in threads:
-		t.join()
+			t = threading.Thread(
+				target=run_camera_scheduled,
+				args=(host, user, password, record_cmd, start_ns, duration_s),
+				daemon=True
+			)
+			t.start()
+			threads.append(t)
+			dl_jobs.append((host, user, password, remote_path, duration_s))
 
-	# Download to PC
-	local_dir = cfg.get("download_dir_pc", os.getcwd())
-	for host, user, password, remote_path, _ in dl_jobs:
-		if not sftp_exists(host, user, password, remote_path):
-			print(f"[{host}] WARNING: expected file not found: {remote_path}")
-			continue
-		local_path = sftp_download(host, user, password, remote_path, local_dir)
-		print(f"[{host}] Downloaded -> {local_path}")
+			# wait for threads to finish
+		for t in threads:
+			t.join()
+
+		# Download to PC
+		local_dir = cfg.get("download_dir_pc", os.getcwd())
+		for host, user, password, remote_path, _ in dl_jobs:
+			if not sftp_exists(host, user, password, remote_path):
+				print(f"[{host}] WARNING: expected file not found: {remote_path}")
+				continue
+			local_path = sftp_download(host, user, password, remote_path, local_dir)
+			print(f"[{host}] Downloaded -> {local_path}")
 
 if __name__ == '__main__':
 	main()
