@@ -1,16 +1,18 @@
 import threading, json, time, pathlib, datetime, os
 import paramiko
 
+# TODO: change this to an argument to feed the program
+cal = True
+
 # Add-on: also generate a config file which gets transferred with the video file - in future you will want to change the video properties
 # No need for additional file, it's best if we update a line in a CSV with params and link that to the datetime
 
 # Note that outpath must include a changing number code, e.g. calib%03d.jpg 
-def build_cal_cmd(video, out_path, duration_s, cal_period_s):
+def build_cal_cmd(video, username, out_path, duration_s, cal_period_s):
 	v = video
 	cmd = [
 		"rpicam-still",
-		# TODO: run to check if we need this, command is run via SSH but you want to check the preview on VNC
-		# "--qt-preview",
+		"--qt-preview",
 		f"--timelapse {cal_period_s*1000}",
 		f"--width {v['width']}",
 		f"--height {v['height']}",
@@ -23,6 +25,10 @@ def build_cal_cmd(video, out_path, duration_s, cal_period_s):
 		r,b = v["awb_gains"]
 		cmd += [f"--awbgains {r},{b}"]
 	cmd += [f"-o {out_path}"]
+	display = ":0" #Or ":1 depending on VNC desktop"
+	xauth = f"/home/{username}/.Xauthority"
+	cmd = [f"DISPLAY={display}", f"XAUTHORITY={xauth}"] + cmd
+
 	return " ".join(cmd)
 
 def build_rpicam_cmd(video, out_path, duration_s):
@@ -54,7 +60,8 @@ def build_rpicam_cmd(video, out_path, duration_s):
 
 def resolve_remote_path(host, user, password, path_with_tilde):
 	"""Expand ~ on the remote to an absolute path (e.g., /home/pi)."""
-	import paramiko
+	# Also use this function to create a new directory which is set_N, where N is greater than the existing N
+	# If there is no folder called set, then create set1
 	if "~" not in path_with_tilde:
 		return path_with_tilde
 	ssh = paramiko.SSHClient()
@@ -171,12 +178,13 @@ def main():
 			password = cam["password"]
 			save_dir_pi = cam.get("save_dir_cal_ext", "home/pi/")
 			duration_s = cam.get("duration_s", 10)
-			save_dir_pi_abs = resolve_remote_path(host, uer, password, save_dir_pi)
+			save_dir_pi_abs = resolve_remote_path(host, user, password, save_dir_pi)
 			ext = "jpg"
+			# TODO: change this so that we create a new folder called set{X} where X is greater than the current largest
 			filename = f"cal%03d.{ext}"
 			remote_path = f"{save_dir_pi_abs}/{filename}"
 
-			record_cmd = build_cal_cmd(cfg["video"], remote_path, duration_s)
+			record_cmd = build_cal_cmd(cfg["video"], user, remote_path, duration_s, cal_period_s=2)
 
 			t = threading.Thread(
 				target=run_camera_scheduled,
@@ -186,6 +194,9 @@ def main():
 			t.start()
 			threads.append(t)
 			dl_jobs.append((host, user, password, remote_path, duration_s))
+
+		for t in threads:
+			t.join()
 	else:
 		for cam in cfg["cameras"]:
 			host = cam["host"]
