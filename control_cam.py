@@ -1,4 +1,4 @@
-import threading, json, time, pathlib, datetime, os
+import threading, json, time, pathlib, datetime, os, re
 import paramiko
 
 # TODO: change this to an argument to feed the program
@@ -58,19 +58,42 @@ def build_rpicam_cmd(video, out_path, duration_s):
 	#join into a single shell command
 	return " ".join(cmd)
 
-def resolve_remote_path(host, user, password, path_with_tilde):
-	"""Expand ~ on the remote to an absolute path (e.g., /home/pi)."""
-	# Also use this function to create a new directory which is set_N, where N is greater than the existing N
-	# If there is no folder called set, then create set1
-	if "~" not in path_with_tilde:
-		return path_with_tilde
-	ssh = paramiko.SSHClient()
-	ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-	ssh.connect(host, username=user, password=password, look_for_keys=False)
-	_, stdout, _ = ssh.exec_command("printf %s \"$HOME\"")
-	remote_home = stdout.read().decode().strip()
-	ssh.close()
-	return path_with_tilde.replace("~", remote_home, 1)
+def resolve_remote_path(host, user, password, base_dir, filename):
+	"""
+	on the remote Pi, create a new numbered set_N directory under 'base_dir' 
+	and return the full path including filename
+	"""
+	# Connect
+	transport = paramiko.Transport((host, 22))
+	transport.connect(username=user, password=password)
+	sftp = paramiko.SFTPClient.from_transport(transport)
+
+	# Ensure base_dir exists
+	try:
+		sftp.chdir(base_dir)
+	except FileNotFoundError:
+		sftp.mkdir(base_dir)
+		sftp.chdir(base_dir)
+
+	# Find existing set_N folders
+	existing = []
+	for f in sftp.listdir():
+		m = re.match(r"set_(\d+)$", f)
+		if m:
+			existing.append(int(m.group(1)))
+	next_idx = max(existing) + 1 if existing else 1
+	new_dir = f"set_{next_idx}"
+
+	print(new_dir)
+
+	# Make new dir
+	sftp.mkdir(new_dir)
+
+	# Close connection
+	sftp.close()
+	transport.close()
+	remote_path = os.path.join(base_dir, new_dir, filename)
+	return remote_path.replace("\\", "/")
 
 # Parrallel start helper (scheduled absolute start)
 def run_camera_scheduled(host, user, password, record_cmd, start_ns, expect_duration_s):
@@ -178,11 +201,9 @@ def main():
 			password = cam["password"]
 			save_dir_pi = cam.get("save_dir_cal_ext", "home/pi/")
 			duration_s = cam.get("duration_s", 10)
-			save_dir_pi_abs = resolve_remote_path(host, user, password, save_dir_pi)
 			ext = "jpg"
-			# TODO: change this so that we create a new folder called set{X} where X is greater than the current largest
 			filename = f"cal%03d.{ext}"
-			remote_path = f"{save_dir_pi_abs}/{filename}"
+			remote_path = resolve_remote_path(host, user, password, save_dir_pi, filename)
 
 			record_cmd = build_cal_cmd(cfg["video"], user, remote_path, duration_s, cal_period_s=2)
 
@@ -204,7 +225,6 @@ def main():
 			password = cam["password"]
 			save_dir_pi = cam.get("save_dir_pi", "home/pi/Videos")
 			duration_s = cam.get("duration_s", 10)
-			save_dir_pi_abs = resolve_remote_path(host, user, password, save_dir_pi)
 
 			#Make a filename that embeds camera + timestamp
 			name = cam.get("name", host).replace(" ", "_")
@@ -212,7 +232,7 @@ def main():
 			if ext not in ("mp4", "h264"):
 				ext = "h264"
 			filename = f"{name}_{ts}@{cfg['video']['framerate']}p.{ext}"
-			remote_path = f"{save_dir_pi_abs}/{filename}"
+			remote_path = f"{save_dir_pi}/{filename}"
 
 			record_cmd = build_rpicam_cmd(cfg["video"], remote_path, duration_s)
 
