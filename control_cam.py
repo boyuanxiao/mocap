@@ -1,12 +1,8 @@
-import threading, json, time, pathlib, datetime, os, re
+import threading, json, time, pathlib, datetime, os, re, argparse
 import paramiko
-
-# TODO: change this to an argument to feed the program
-cal = True
 
 # Add-on: also generate a config file which gets transferred with the video file - in future you will want to change the video properties
 # No need for additional file, it's best if we update a line in a CSV with params and link that to the datetime
-
 # Note that outpath must include a changing number code, e.g. calib%03d.jpg 
 def build_cal_cmd(video, username, out_path, duration_s, cal_period_s):
 	v = video
@@ -165,6 +161,16 @@ def sftp_exists(host, user, password, remote_path):
     return ok
 
 def main():
+	# Parse command-line arguments
+	parser = argparse.ArgumentParser(description="Control camera capture for motion capture")
+	parser.add_argument("mode", nargs="?", default="record",
+	                    choices=["record", "calibrate"],
+	                    help="Operation mode: 'record' for normal recording, 'calibrate' for calibration")
+	args = parser.parse_args()
+
+	# Set calibration flag based on argument
+	cal = (args.mode == "calibrate")
+
 	with open("cam_config.json", "r") as f:
 		cfg = json.load(f)
 
@@ -216,8 +222,10 @@ def main():
 			threads.append(t)
 			dl_jobs.append((host, user, password, remote_path, duration_s))
 
+		# Run threads
 		for t in threads:
 			t.join()
+
 	else:
 		for cam in cfg["cameras"]:
 			host = cam["host"]
@@ -234,6 +242,7 @@ def main():
 			filename = f"{name}_{ts}@{cfg['video']['framerate']}p.{ext}"
 			remote_path = f"{save_dir_pi}/{filename}"
 
+	
 			record_cmd = build_rpicam_cmd(cfg["video"], remote_path, duration_s)
 
 			t = threading.Thread(
