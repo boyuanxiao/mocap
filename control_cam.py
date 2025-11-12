@@ -142,6 +142,41 @@ def sftp_download(host, user, password, remote_path, local_dir):
 	transport.close()
 	return local_path
 
+def sftp_download_folder(host, user, password, remote_dir, local_dir):
+	"""
+	Download all files from a remote directory to a local directory.
+	Used for downloading calibration image sets.
+	"""
+	pathlib.Path(local_dir).mkdir(parents=True, exist_ok=True)
+	transport = paramiko.Transport((host, 22))
+	transport.connect(username=user, password=password)
+	sftp = paramiko.SFTPClient.from_transport(transport)
+
+	print(f"[{host}] Downloading folder {remote_dir} -> {local_dir}")
+
+	# List all files in the remote directory
+	try:
+		files = sftp.listdir(remote_dir)
+		downloaded_count = 0
+		for filename in files:
+			remote_file = os.path.join(remote_dir, filename).replace("\\", "/")
+			# Only download files, not subdirectories
+			try:
+				if sftp.stat(remote_file).st_mode & 0o170000 == 0o100000:  # Check if regular file
+					local_file = os.path.join(local_dir, filename)
+					sftp.get(remote_file, local_file)
+					downloaded_count += 1
+					print(f"[{host}]   Downloaded: {filename}")
+			except Exception as e:
+				print(f"[{host}]   WARNING: Could not download {filename}: {e}")
+
+		print(f"[{host}] Downloaded {downloaded_count} file(s) from {remote_dir}")
+	except Exception as e:
+		print(f"[{host}] ERROR: Could not access {remote_dir}: {e}")
+	finally:
+		sftp.close()
+		transport.close()
+
 def append_to_jsonl(path, record:dict):
 	pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
 	with open(path, "a", encoding="utf-8") as f:
@@ -220,11 +255,20 @@ def main():
 			)
 			t.start()
 			threads.append(t)
-			dl_jobs.append((host, user, password, remote_path, duration_s))
+
+			# Store info for downloading the entire set_N folder
+			remote_dir = os.path.dirname(remote_path).replace("\\", "/")
+			local_dir = cam.get("download_dir_pc_cal", os.getcwd())
+			dl_jobs.append((host, user, password, remote_dir, local_dir))
 
 		# Run threads
 		for t in threads:
 			t.join()
+
+		# Download calibration images to PC
+		print("\n--- Downloading calibration images ---")
+		for host, user, password, remote_dir, local_dir in dl_jobs:
+			sftp_download_folder(host, user, password, remote_dir, local_dir)
 
 	else:
 		for cam in cfg["cameras"]:

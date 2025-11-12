@@ -1,5 +1,6 @@
 import os
 
+# TODO: copy config.toml into each Trial folder and top, plus add cal file for intrinsics
 def create_mocap_folder_structure(name):
     """
     Create a standardized folder structure for mocap data.

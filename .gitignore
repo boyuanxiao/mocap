@@ -1,0 +1,31 @@
+# Config file with passwords and sensitive information
+cam_config.json
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+*.ipynb
+
+# Log files
+logs/
+*.log
+*.jsonl
+
+# Temporary test folders
+C/
+
+# Data files
+*.xlsx
+
+# Documents
+*.docx
+*.pdf
+
+# OS files
+.DS_Store
+Thumbs.db
