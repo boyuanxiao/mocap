@@ -56,7 +56,7 @@ def build_rpicam_cmd(video, out_path, duration_s):
 
 def resolve_remote_path(host, user, password, base_dir, filename):
 	"""
-	on the remote Pi, create a new numbered set_N directory under 'base_dir' 
+	on the remote Pi, create a new numbered set_N directory under 'base_dir'
 	and return the full path including filename
 	"""
 	# Connect
@@ -64,12 +64,18 @@ def resolve_remote_path(host, user, password, base_dir, filename):
 	transport.connect(username=user, password=password)
 	sftp = paramiko.SFTPClient.from_transport(transport)
 
-	# Ensure base_dir exists
-	try:
-		sftp.chdir(base_dir)
-	except FileNotFoundError:
-		sftp.mkdir(base_dir)
-		sftp.chdir(base_dir)
+	# Ensure base_dir exists (create recursively if needed)
+	parts = base_dir.strip('/').split('/')
+	current_path = ''
+	for part in parts:
+		current_path += '/' + part
+		try:
+			sftp.stat(current_path)
+		except FileNotFoundError:
+			print(f"[{host}] Creating directory: {current_path}")
+			sftp.mkdir(current_path)
+
+	sftp.chdir(base_dir)
 
 	# Find existing set_N folders
 	existing = []
@@ -195,6 +201,30 @@ def sftp_exists(host, user, password, remote_path):
     transport.close()
     return ok
 
+def ensure_remote_dir(host, user, password, remote_dir):
+    """
+    Ensure that a directory exists on the remote Pi, creating it if necessary.
+    Creates parent directories as needed (like mkdir -p).
+    """
+    transport = paramiko.Transport((host, 22))
+    transport.connect(username=user, password=password)
+    sftp = paramiko.SFTPClient.from_transport(transport)
+
+    # Split the path and create each directory level
+    parts = remote_dir.strip('/').split('/')
+    current_path = ''
+
+    for part in parts:
+        current_path += '/' + part
+        try:
+            sftp.stat(current_path)
+        except FileNotFoundError:
+            print(f"[{host}] Creating directory: {current_path}")
+            sftp.mkdir(current_path)
+
+    sftp.close()
+    transport.close()
+
 def main():
 	# Parse command-line arguments
 	parser = argparse.ArgumentParser(description="Control camera capture for motion capture")
@@ -246,7 +276,7 @@ def main():
 			filename = f"cal%03d.{ext}"
 			remote_path = resolve_remote_path(host, user, password, save_dir_pi, filename)
 
-			record_cmd = build_cal_cmd(cfg["video"], user, remote_path, duration_s, cal_period_s=2)
+			record_cmd = build_cal_cmd(cfg["video"], user, remote_path, duration_s, cal_period_s=5)
 
 			t = threading.Thread(
 				target=run_camera_scheduled,
@@ -277,6 +307,9 @@ def main():
 			password = cam["password"]
 			save_dir_pi = cam.get("save_dir_pi", "home/pi/Videos")
 			duration_s = cam.get("duration_s", 10)
+
+			# Ensure the output directory exists on the Pi
+			ensure_remote_dir(host, user, password, save_dir_pi)
 
 			#Make a filename that embeds camera + timestamp
 			name = cam.get("name", host).replace(" ", "_")
