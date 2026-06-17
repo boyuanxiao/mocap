@@ -183,6 +183,16 @@ def sftp_download_folder(host, user, password, remote_dir, local_dir):
 		sftp.close()
 		transport.close()
 
+def resolve_paths(cfg, session_name):
+	"""Fill derived path fields on cfg/cameras from session_name."""
+	pc_base = cfg.get("pc_base_dir", "").rstrip("/")
+	for i, cam in enumerate(cfg["cameras"], start=1):
+		user = cam["user"]
+		cam["save_dir_pi"] = f"/home/{user}/{session_name}"
+		cam["save_dir_cal_ext"] = f"/home/{user}/{session_name}/cal/ext"
+		cam["download_dir_pc_cal"] = f"{pc_base}/{session_name}/calibration/extrinsics/ext_cam{i:02d}_img"
+	cfg["download_dir_pc"] = f"{pc_base}/{session_name}/videos"
+
 def append_to_jsonl(path, record:dict):
 	pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
 	with open(path, "a", encoding="utf-8") as f:
@@ -231,6 +241,8 @@ def main():
 	parser.add_argument("mode", nargs="?", default="record",
 	                    choices=["record", "calibrate"],
 	                    help="Operation mode: 'record' for normal recording, 'calibrate' for calibration")
+	parser.add_argument("--session", default=None,
+	                    help="Session name (overrides session_name in cam_config.json)")
 	args = parser.parse_args()
 
 	# Set calibration flag based on argument
@@ -238,6 +250,11 @@ def main():
 
 	with open("cam_config.json", "r") as f:
 		cfg = json.load(f)
+
+	session_name = args.session or cfg.get("session_name")
+	if not session_name:
+		parser.error("session_name must be set in cam_config.json or passed via --session")
+	resolve_paths(cfg, session_name)
 
 	# Take this out of the for loop so that all files with the same run start with the same nominal timestamp
 	t_now = datetime.datetime.now()

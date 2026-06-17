@@ -1,13 +1,12 @@
 {
+  "session_name": "SESSION_NAME",
+  "pc_base_dir": "C:/Users/YOUR_USERNAME/mocap",
   "cameras": [
     {
       "name": "pi-cam-01",
       "host": "pi-cam-01.local",
       "user": "YOUR_USERNAME",
       "password": "YOUR_PASSWORD",
-      "save_dir_pi": "/home/YOUR_USERNAME/SESSION_NAME",
-      "save_dir_cal_ext": "/home/YOUR_USERNAME/SESSION_NAME/cal/ext",
-      "download_dir_pc_cal": "C:/Users/YOUR_USERNAME/mocap/SESSION_NAME/calibration/extrinsics/ext_cam01_img",
       "duration_s": 10
     },
     {
@@ -15,9 +14,6 @@
       "host": "pi-cam-02.local",
       "user": "YOUR_USERNAME",
       "password": "YOUR_PASSWORD",
-      "save_dir_pi": "/home/YOUR_USERNAME/SESSION_NAME",
-      "save_dir_cal_ext": "/home/YOUR_USERNAME/SESSION_NAME/cal/ext",
-      "download_dir_pc_cal": "C:/Users/YOUR_USERNAME/mocap/SESSION_NAME/calibration/extrinsics/ext_cam02_img",
       "duration_s": 10
     }
   ],
@@ -33,6 +29,5 @@
     "denoise": "off",
     "codec": "h264",
     "container": "mp4"
-  },
-  "download_dir_pc": "C:/Users/YOUR_USERNAME/mocap/SESSION_NAME/videos"
+  }
 }
