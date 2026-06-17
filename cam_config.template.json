@@ -6,15 +6,13 @@
       "name": "pi-cam-01",
       "host": "pi-cam-01.local",
       "user": "YOUR_USERNAME",
-      "password": "YOUR_PASSWORD",
-      "duration_s": 10
+      "password": "YOUR_PASSWORD"
     },
     {
       "name": "pi-cam-02",
       "host": "pi-cam-02.local",
       "user": "YOUR_USERNAME",
-      "password": "YOUR_PASSWORD",
-      "duration_s": 10
+      "password": "YOUR_PASSWORD"
     }
   ],
   "video": {

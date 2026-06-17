@@ -243,6 +243,8 @@ def main():
 	                    help="Operation mode: 'record' for normal recording, 'calibrate' for calibration")
 	parser.add_argument("--session", default=None,
 	                    help="Session name (overrides session_name in cam_config.json)")
+	parser.add_argument("--duration", type=float, default=30.0,
+	                    help="Recording duration in seconds (default: 30)")
 	args = parser.parse_args()
 
 	# Set calibration flag based on argument
@@ -288,7 +290,7 @@ def main():
 			user = cam["user"]
 			password = cam["password"]
 			save_dir_pi = cam.get("save_dir_cal_ext", "home/pi/")
-			duration_s = cam.get("duration_s", 10)
+			duration_s = args.duration
 			ext = "jpg"
 			filename = f"cal%03d.{ext}"
 			remote_path = resolve_remote_path(host, user, password, save_dir_pi, filename)
@@ -323,7 +325,7 @@ def main():
 			user = cam["user"]
 			password = cam["password"]
 			save_dir_pi = cam.get("save_dir_pi", "home/pi/Videos")
-			duration_s = cam.get("duration_s", 10)
+			duration_s = args.duration
 
 			# Ensure the output directory exists on the Pi
 			ensure_remote_dir(host, user, password, save_dir_pi)
