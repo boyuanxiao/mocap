@@ -1,21 +1,18 @@
-import threading, json, time, pathlib, datetime, os, re, argparse
+import threading, json, time, pathlib, datetime, os, argparse
 import paramiko
 
-# Add-on: also generate a config file which gets transferred with the video file - in future you will want to change the video properties
-# No need for additional file, it's best if we update a line in a CSV with params and link that to the datetime
-# Note that outpath must include a changing number code, e.g. calib%03d.jpg 
-def build_cal_cmd(video, username, out_path, duration_s, cal_period_s):
+def build_cal_cmd(video, username, out_path, preview_s):
 	v = video
 	cmd = [
 		"rpicam-still",
 		"--qt-preview",
-		f"--timelapse {cal_period_s*1000}",
+		"--encoding png",
 		f"--width {v['width']}",
 		f"--height {v['height']}",
 		f"--denoise {v.get('denoise', 'off')}",
 		f"--shutter {v['shutter_us']}",
 		f"--gain {v['gain']}",
-		f"-t {int(duration_s*1000)}"
+		f"-t {int(preview_s*1000)}"
 	]
 	if not v.get("awb_enable", False):
 		r,b = v["awb_gains"]
@@ -53,49 +50,6 @@ def build_rpicam_cmd(video, out_path, duration_s):
 	cmd += [f"-o {out_path}"]
 	#join into a single shell command
 	return " ".join(cmd)
-
-def resolve_remote_path(host, user, password, base_dir, filename):
-	"""
-	on the remote Pi, create a new numbered set_N directory under 'base_dir'
-	and return the full path including filename
-	"""
-	# Connect
-	transport = paramiko.Transport((host, 22))
-	transport.connect(username=user, password=password)
-	sftp = paramiko.SFTPClient.from_transport(transport)
-
-	# Ensure base_dir exists (create recursively if needed)
-	parts = base_dir.strip('/').split('/')
-	current_path = ''
-	for part in parts:
-		current_path += '/' + part
-		try:
-			sftp.stat(current_path)
-		except FileNotFoundError:
-			print(f"[{host}] Creating directory: {current_path}")
-			sftp.mkdir(current_path)
-
-	sftp.chdir(base_dir)
-
-	# Find existing set_N folders
-	existing = []
-	for f in sftp.listdir():
-		m = re.match(r"set_(\d+)$", f)
-		if m:
-			existing.append(int(m.group(1)))
-	next_idx = max(existing) + 1 if existing else 1
-	new_dir = f"set_{next_idx}"
-
-	print(new_dir)
-
-	# Make new dir
-	sftp.mkdir(new_dir)
-
-	# Close connection
-	sftp.close()
-	transport.close()
-	remote_path = os.path.join(base_dir, new_dir, filename)
-	return remote_path.replace("\\", "/")
 
 # Parrallel start helper (scheduled absolute start)
 def run_camera_scheduled(host, user, password, record_cmd, start_ns, expect_duration_s):
@@ -148,41 +102,6 @@ def sftp_download(host, user, password, remote_path, local_dir):
 	transport.close()
 	return local_path
 
-def sftp_download_folder(host, user, password, remote_dir, local_dir):
-	"""
-	Download all files from a remote directory to a local directory.
-	Used for downloading calibration image sets.
-	"""
-	pathlib.Path(local_dir).mkdir(parents=True, exist_ok=True)
-	transport = paramiko.Transport((host, 22))
-	transport.connect(username=user, password=password)
-	sftp = paramiko.SFTPClient.from_transport(transport)
-
-	print(f"[{host}] Downloading folder {remote_dir} -> {local_dir}")
-
-	# List all files in the remote directory
-	try:
-		files = sftp.listdir(remote_dir)
-		downloaded_count = 0
-		for filename in files:
-			remote_file = os.path.join(remote_dir, filename).replace("\\", "/")
-			# Only download files, not subdirectories
-			try:
-				if sftp.stat(remote_file).st_mode & 0o170000 == 0o100000:  # Check if regular file
-					local_file = os.path.join(local_dir, filename)
-					sftp.get(remote_file, local_file)
-					downloaded_count += 1
-					print(f"[{host}]   Downloaded: {filename}")
-			except Exception as e:
-				print(f"[{host}]   WARNING: Could not download {filename}: {e}")
-
-		print(f"[{host}] Downloaded {downloaded_count} file(s) from {remote_dir}")
-	except Exception as e:
-		print(f"[{host}] ERROR: Could not access {remote_dir}: {e}")
-	finally:
-		sftp.close()
-		transport.close()
-
 def resolve_paths(cfg, session_name):
 	"""Fill derived path fields on cfg/cameras from session_name."""
 	pc_base = cfg.get("pc_base_dir", "").rstrip("/")
@@ -190,7 +109,7 @@ def resolve_paths(cfg, session_name):
 		user = cam["user"]
 		cam["save_dir_pi"] = f"/home/{user}/{session_name}"
 		cam["save_dir_cal_ext"] = f"/home/{user}/{session_name}/cal/ext"
-		cam["download_dir_pc_cal"] = f"{pc_base}/{session_name}/calibration/extrinsics/ext_cam{i:02d}_img"
+		cam["download_dir_pc_cal"] = f"{pc_base}/{session_name}/calibration/extrinsics"
 	cfg["download_dir_pc"] = f"{pc_base}/{session_name}/videos"
 
 def append_to_jsonl(path, record:dict):
@@ -243,8 +162,8 @@ def main():
 	                    help="Operation mode: 'record' for normal recording, 'calibrate' for calibration")
 	parser.add_argument("--session", default=None,
 	                    help="Session name (overrides session_name in cam_config.json)")
-	parser.add_argument("--duration", type=float, default=30.0,
-	                    help="Recording duration in seconds (default: 30)")
+	parser.add_argument("--duration", type=float, default=None,
+	                    help="Record mode: recording duration in seconds (default 30). Calibrate mode: preview time before shutter (default 5).")
 	args = parser.parse_args()
 
 	# Set calibration flag based on argument
@@ -276,56 +195,51 @@ def main():
 		}
 		append_to_jsonl("camera_run_logs.jsonl", record)
 
-	# Schedule a common start a few seconds into the future
-	lead_seconds = 7.0
-	start_ns = int((time.time() + lead_seconds) * 1e9)
-
 	threads = []
 	dl_jobs = []
 
-	# Test 3/10/25: 1 frame delay between cam1 and cam2
 	if cal:
-		for cam in cfg["cameras"]:
+		preview_s = args.duration if args.duration is not None else 5.0
+		for i, cam in enumerate(cfg["cameras"], start=1):
 			host = cam["host"]
 			user = cam["user"]
 			password = cam["password"]
 			save_dir_pi = cam.get("save_dir_cal_ext", "home/pi/")
-			duration_s = args.duration
-			ext = "jpg"
-			filename = f"cal%03d.{ext}"
-			remote_path = resolve_remote_path(host, user, password, save_dir_pi, filename)
+			filename = f"cam{i:02d}_ext.png"
+			remote_path = f"{save_dir_pi}/{filename}"
 
-			record_cmd = build_cal_cmd(cfg["video"], user, remote_path, duration_s, cal_period_s=5)
+			ensure_remote_dir(host, user, password, save_dir_pi)
+
+			record_cmd = build_cal_cmd(cfg["video"], user, remote_path, preview_s)
 
 			t = threading.Thread(
-				target=run_camera_scheduled,
-				args=(host, user, password, record_cmd, start_ns, duration_s),
+				target=run_on_pi,
+				args=(host, user, password, record_cmd, preview_s),
 				daemon=True
 			)
 			t.start()
 			threads.append(t)
 
-			# Store info for downloading the entire set_N folder
-			remote_dir = os.path.dirname(remote_path).replace("\\", "/")
 			local_dir = cam.get("download_dir_pc_cal", os.getcwd())
-			dl_jobs.append((host, user, password, remote_dir, local_dir))
+			dl_jobs.append((host, user, password, remote_path, local_dir))
 
-		# Run threads
 		for t in threads:
 			t.join()
 
-		# Download calibration images to PC
 		print("\n--- Downloading calibration images ---")
-		for host, user, password, remote_dir, local_dir in dl_jobs:
-			sftp_download_folder(host, user, password, remote_dir, local_dir)
+		for host, user, password, remote_path, local_dir in dl_jobs:
+			sftp_download(host, user, password, remote_path, local_dir)
 
 	else:
+		duration_s = args.duration if args.duration is not None else 30.0
+		# Schedule a common start a few seconds into the future
+		lead_seconds = 7.0
+		start_ns = int((time.time() + lead_seconds) * 1e9)
 		for cam in cfg["cameras"]:
 			host = cam["host"]
 			user = cam["user"]
 			password = cam["password"]
 			save_dir_pi = cam.get("save_dir_pi", "home/pi/Videos")
-			duration_s = args.duration
 
 			# Ensure the output directory exists on the Pi
 			ensure_remote_dir(host, user, password, save_dir_pi)
