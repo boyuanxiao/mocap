@@ -26,6 +26,9 @@ C/
 *.docx
 *.pdf
 
+# Video files
+*.mp4
+
 # OS files
 .DS_Store
 Thumbs.db
