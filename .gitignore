@@ -18,6 +18,10 @@ logs/
 
 # Temporary test folders
 C/
+scratchpad/
+
+# Pose2Sim run logs that leak into the repo root when running from here
+logs.txt*
 
 # Data files
 *.xlsx

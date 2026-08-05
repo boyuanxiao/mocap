@@ -51,6 +51,16 @@ def build_rpicam_cmd(video, out_path, duration_s):
 	#join into a single shell command
 	return " ".join(cmd)
 
+def cam_video(cfg, cam):
+	"""Global video params overlaid with any per-camera overrides.
+	Any video-block key (e.g. gain, shutter_us, bitrate) set on an individual
+	camera entry overrides the global value for that camera only."""
+	video = dict(cfg["video"])
+	for k, v in cam.items():
+		if k in video:
+			video[k] = v
+	return video
+
 # Parrallel start helper (scheduled absolute start)
 def run_camera_scheduled(host, user, password, record_cmd, start_ns, expect_duration_s):
 	# Wait until target time (nanoseconds since epoch) then run, flush to disk
@@ -210,7 +220,7 @@ def main():
 
 			ensure_remote_dir(host, user, password, save_dir_pi)
 
-			record_cmd = build_cal_cmd(cfg["video"], user, remote_path, preview_s)
+			record_cmd = build_cal_cmd(cam_video(cfg, cam), user, remote_path, preview_s)
 
 			t = threading.Thread(
 				target=run_on_pi,
@@ -253,7 +263,7 @@ def main():
 			remote_path = f"{save_dir_pi}/{filename}"
 
 	
-			record_cmd = build_rpicam_cmd(cfg["video"], remote_path, duration_s)
+			record_cmd = build_rpicam_cmd(cam_video(cfg, cam), remote_path, duration_s)
 
 			t = threading.Thread(
 				target=run_camera_scheduled,
